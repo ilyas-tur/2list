@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Сопоставление по имени и сумме — группировка</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      :root {
+        --bg-color: #ffffff;
+        --text-color: #000000;
+        --header-bg: #f4f4f4;
+        --border-color: #ccc;
+      }
+      .dark {
+        --bg-color: #1e1e1e;
+        --text-color: #e0e0e0;
+        --header-bg: #333333;
+        --border-color: #555555;
+      }
+      body {
+        font-family: Arial, sans-serif;
+        padding: 20px;
+        max-width: 1000px;
+        margin: auto;
+        background: var(--bg-color);
+        color: var(--text-color);
+      }
+      .input-block {
+        margin-bottom: 12px;
+      }
+      textarea {
+        width: 100%;
+        height: 80px;
+        font-family: monospace;
+        background: var(--bg-color);
+        color: var(--text-color);
+        border: 1px solid var(--border-color);
+      }
+      button,
+      .color-btn,
+      .hide-btn {
+        padding: 6px 10px;
+        font-size: 14px;
+        cursor: pointer;
+        margin-right: 6px;
+        background: var(--header-bg);
+        color: var(--text-color);
+        border: 1px solid var(--border-color);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 12px;
+      }
+      th,
+      td {
+        border: 1px solid var(--border-color);
+        padding: 8px;
+      }
+      th {
+        background: var(--header-bg);
+      }
+      .hidden-text td {
+        color: transparent;
+      }
+      .dragging {
+        opacity: 0.5;
+      }
+      .drag-over {
+        outline: 2px dashed #007bff;
+      }
+
+      /* группы по приоритету — по умолчанию без цвета, цвет добавляется вручную кнопкой */
+      .grp-both-close td,
+      .grp-name-close td,
+      .grp-sum-close td,
+      .grp-both-diff td,
+      .grp-left-only td,
+      .grp-right-only td {
+        background-color: transparent;
+      }
+      .manual-yellow td {
+        background-color: rgba(255, 255, 0, 0.5);
+      }
+      /* Подсветка ячеек суммы, если суммы не совпадают (только колонки сумм) */
+      .sum-mismatch td:nth-child(4),
+      .sum-mismatch td:nth-child(6) {
+        background-color: rgba(255, 0, 0, 0.12);
+      }
+
+      .group-row td {
+        background: linear-gradient(
+          90deg,
+          rgba(0, 0, 0, 0.03),
+          rgba(0, 0, 0, 0.01)
+        );
+        font-weight: 700;
+        text-align: left;
+      }
+      .selected {
+        outline: 2px solid #007bff;
+      }
+
+      /* Подсветка конкретного имени при клике */
+      .name-cell {
+        cursor: pointer;
+      }
+      .name-selected {
+        outline: 2px solid #007bff;
+        box-shadow: inset 0 0 0 2px rgba(0, 123, 255, 0.08);
+        background-color: rgba(0, 123, 255, 0.04);
+      }
+
+      #focusBox {
+        position: absolute;
+        background: var(--bg-color);
+        pointer-events: none;
+        display: none;
+      }
+      /* make group headers non-draggable and clearly visible */
+      tbody tr.group-row {
+        cursor: default;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Сопоставление по имени и сумме — группировка</h1>
+
+    <div class="input-block">
+      <label>1. Наименования (по одному на строке):</label>
+      <textarea id="namesList" placeholder="Наименование"></textarea>
+    </div>
+    <div class="input-block">
+      <label>1. Суммы (формат 49 333,00):</label>
+      <textarea id="sumsList" placeholder="27 240,00"></textarea>
+    </div>
+
+    <div class="input-block">
+      <label>2. Наименования (по одному на строке):</label>
+      <textarea id="names2List" placeholder="Наименование"></textarea>
+    </div>
+    <div class="input-block">
+      <label>2. Суммы (формат 27 240,01):</label>
+      <textarea id="sums2List" placeholder="27 240,01"></textarea>
+    </div>
+
+    <button id="processBtn">Сопоставить</button>
+    <button id="toggleFocusBtn">🔍 Фокус</button>
+    <button id="toggleThemeBtn">🌙 Темный режим</button>
+
+    <div id="output"></div>
+    <div id="focusBox"></div>
+
+    <script>
+      // ---------- ТЕМНАЯ ТЕМА ----------
+      function setTheme(dark) {
+        document.documentElement.classList.toggle("dark", dark);
+        localStorage.setItem("darkMode", dark);
+        document.getElementById("toggleThemeBtn").textContent = dark
+          ? "☀️ Светлый режим"
+          : "🌙 Темный режим";
+      }
+      document
+        .getElementById("toggleThemeBtn")
+        .addEventListener("click", () =>
+          setTheme(!document.documentElement.classList.contains("dark"))
+        );
+      setTheme(localStorage.getItem("darkMode") === "true");
+
+      // ---------- ПАРСИНГ СУММ ----------
+      function parseSum(str) {
+        if (typeof str !== "string") return 0;
+        const noSpaces = str.replace(/\s/g, "");
+        const cleanedThousands = noSpaces.replace(/,(?=.*?,)/g, "");
+        const parsed = parseFloat(cleanedThousands.replace(",", "."));
+        return isNaN(parsed) ? 0 : parsed;
+      }
+
+      // ---------- ЛЕВЕНШТЕЙН ----------
+      function levenshtein(a, b) {
+        a = String(a || "");
+        b = String(b || "");
+        const dp = Array.from({ length: a.length + 1 }, (_, i) =>
+          Array.from({ length: b.length + 1 }, (_, j) =>
+            i === 0 ? j : j === 0 ? i : 0
+          )
+        );
+        for (let i = 1; i <= a.length; i++) {
+          for (let j = 1; j <= b.length; j++) {
+            dp[i][j] = Math.min(
+              dp[i - 1][j] + 1,
+              dp[i][j - 1] + 1,
+              dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+            );
+          }
+        }
+        return dp[a.length][b.length];
+      }
+
+      function nameSimilarityPct(aName, bName, nameDist) {
+        aName = String(aName || "");
+        bName = String(bName || "");
+        const maxLen = Math.max(aName.length, bName.length, 1);
+        const pct = Math.max(
+          0,
+          Math.round(
+            (1 -
+              (nameDist ||
+                levenshtein(aName.toLowerCase(), bName.toLowerCase())) /
+                maxLen) *
+              100
+          )
+        );
+        return pct;
+      }
+
+      // ---------- ОТРИСОВКА ----------
+      function renderTable(groupedResult) {
+        const out = document.getElementById("output");
+        if (!groupedResult || !groupedResult.length) {
+          out.innerHTML = "<p>Нет данных для отображения.</p>";
+          return;
+        }
+
+        let html = "";
+        html += "<table><thead><tr>";
+        html +=
+          "<th>#</th><th></th><th>Наименование (1)</th><th>Сумма (1)</th><th>Наименование (2)</th><th>Сумма (2)</th><th>Схожесть</th><th></th>";
+        html += "</tr></thead><tbody>";
+
+        let counter = 0;
+        groupedResult.forEach((block) => {
+          if (block.type === "header") {
+            html += `<tr class="group-row"><td colspan="8">Группа: ${escapeHtml(
+              String(block.title)
+            )}</td></tr>`;
+            return;
+          }
+
+          counter += 1;
+          const name1 = block.name1 || "";
+          const name2 = block.name2 || "";
+          const nameDist =
+            typeof block.nameDist !== "undefined"
+              ? block.nameDist
+              : levenshtein(name1.toLowerCase(), name2.toLowerCase());
+          const similarity =
+            name1 === "-" || name2 === "-"
+              ? null
+              : nameSimilarityPct(name1, name2, nameDist);
+
+          const sum1 =
+            typeof block.sum1 === "number"
+              ? block.sum1
+              : parseSum(String(block.sum1 || "0"));
+          const sum2 =
+            typeof block.sum2 === "number"
+              ? block.sum2
+              : parseSum(String(block.sum2 || "0"));
+          const sumMismatch = Math.abs(sum1 - sum2) > 0.009; // threshold ~0.01
+
+          // build class list (preserve block.rowClass but allow sum-mismatch and hidden)
+          let classes = (block.rowClass || "").trim();
+          if (sumMismatch) classes = (classes + " sum-mismatch").trim();
+          if (block.hidden) classes = (classes + " hidden-text").trim();
+
+          html +=
+            '<tr draggable="true" class="' +
+            escapeHtml(classes) +
+            '" data-hidden="' +
+            (block.hidden ? "true" : "false") +
+            '" data-row="true">';
+          html += `<td>${counter}</td>`;
+          html += '<td><button class="hide-btn">▶</button></td>';
+          // добавляем класс name-cell к колонкам с наименованиями — по умолчанию они не подсвечиваются автоматически
+          html += '<td class="name-cell">' + escapeHtml(name1) + "</td>";
+          html +=
+            '<td contenteditable="true" class="edit-sum" data-col="sum1">' +
+            formatSum(sum1) +
+            "</td>";
+          html += '<td class="name-cell">' + escapeHtml(name2) + "</td>";
+          html +=
+            '<td contenteditable="true" class="edit-sum" data-col="sum2">' +
+            formatSum(sum2) +
+            "</td>";
+          html +=
+            "<td>" + (similarity === null ? "-" : similarity + "%") + "</td>";
+          html += '<td><button class="color-btn">🔴</button></td>';
+          html += "</tr>";
+        });
+
+        html += "</tbody></table>";
+
+        out.innerHTML = html;
+        attachRowHandlers();
+        attachInlineEdit();
+      }
+
+      // ---------- HELPERS ----------
+      function escapeHtml(str) {
+        return String(str).replace(
+          /[&<>"']/g,
+          (c) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            }[c])
+        );
+      }
+      function formatSum(n) {
+        if (n === null || typeof n === "undefined") return "0,00";
+        const num = Number(n) || 0;
+        return num.toLocaleString("ru-RU", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        });
+      }
+
+      // ---------- ОБРАБОТЧИКИ ----------
+      function attachRowHandlers() {
+        const rows = document.querySelectorAll('tbody tr[data-row="true"]');
+        rows.forEach((row) => {
+          if (row.dataset.hidden === "true") row.classList.add("hidden-text");
+
+          const hideBtn = row.querySelector(".hide-btn");
+          if (hideBtn)
+            hideBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              row.classList.toggle("hidden-text");
+              saveState();
+            });
+
+          const colorBtn = row.querySelector(".color-btn");
+          if (colorBtn)
+            colorBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              row.classList.toggle("manual-yellow");
+              saveState();
+            });
+
+          // При клике по строке — выделяем строку (outline).
+          // Важно: клики по имени будут обрабатываться отдельно (toggle подсветки только имени)
+          row.addEventListener("click", (e) => {
+            const nameCell = e.target.closest(".name-cell");
+            if (nameCell) return; // если клик попал в имя — обработаем в обработчике имени
+
+            // убрать выделение со всех строк и выделить эту
+            rows.forEach((r) => r.classList.remove("selected"));
+            row.classList.add("selected");
+          });
+
+          // Обработчик клика по имени — подсвечиваем только ячейку имени (toggle)
+          const nameCells = row.querySelectorAll("\.name-cell");
+          nameCells.forEach((td) => {
+            td.addEventListener("click", (e) => {
+              e.stopPropagation(); // не прокидываем клик к обработчику строки
+              // снимаем подсветку со всех имён и выделение строк — чтобы подсвечивалась только ячейка имени
+              document
+                .querySelectorAll(".name-selected")
+                .forEach((n) => n.classList.remove("name-selected"));
+              document
+                .querySelectorAll("tbody tr.selected")
+                .forEach((r) => r.classList.remove("selected"));
+              td.classList.toggle("name-selected");
+            });
+          });
+
+          // drag & drop
+          row.addEventListener("dragstart", (e) => {
+            row.classList.add("dragging");
+            try {
+              e.dataTransfer.setData(
+                "text/plain",
+                Array.from(rows).indexOf(row)
+              );
+            } catch (ex) {
+              /* ignore */
+            }
+          });
+          row.addEventListener("dragend", () => {
+            row.classList.remove("dragging");
+            rows.forEach((r) => r.classList.remove("drag-over"));
+            saveState();
+          });
+          row.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            if (!row.classList.contains("dragging"))
+              row.classList.add("drag-over");
+          });
+          row.addEventListener("dragleave", () =>
+            row.classList.remove("drag-over")
+          );
+          row.addEventListener("drop", (e) => {
+            e.preventDefault();
+            const srcIdx = parseInt(e.dataTransfer.getData("text/plain"), 10);
+            const allRows = Array.from(rows);
+            const destIdx = allRows.indexOf(row);
+            if (!isNaN(srcIdx) && srcIdx !== destIdx) {
+              const tbody = row.parentNode;
+              const srcRow = allRows[srcIdx];
+              const refNode = srcIdx < destIdx ? row.nextSibling : row;
+              tbody.insertBefore(srcRow, refNode);
+              const visibleRows = document.querySelectorAll(
+                'tbody tr[data-row="true"]'
+              );
+              Array.from(visibleRows).forEach(
+                (r, i) => (r.children[0].textContent = i + 1)
+              );
+            }
+            rows.forEach((r) => r.classList.remove("drag-over"));
+            saveState();
+          });
+        });
+      }
+
+      // ---------- СОХРАНЕНИЕ ----------
+      function saveState() {
+        const rows = document.querySelectorAll('tbody tr[data-row="true"]');
+        const state = Array.from(rows).map((r) => ({
+          name1: r.children[2].textContent,
+          sum1: parseSum(r.children[3].textContent),
+          name2: r.children[4].textContent,
+          sum2: parseSum(r.children[5].textContent),
+          rowClass: r.className.replace("hidden-text", "").trim(),
+          hidden: r.classList.contains("hidden-text"),
+        }));
+        localStorage.setItem("tableState", JSON.stringify(state));
+      }
+
+      // ---------- ФОКУС ----------
+      let focusActive = false;
+      const focusBtn = document.getElementById("toggleFocusBtn");
+      const focusBox = document.getElementById("focusBox");
+      function onMouseMove(e) {
+        focusBox.style.width = window.innerWidth + "px";
+        focusBox.style.height = "400px";
+        focusBox.style.left = "0px";
+        focusBox.style.top = e.pageY + 10 + "px";
+      }
+      focusBtn.addEventListener("click", () => {
+        focusActive = !focusActive;
+        if (focusActive) {
+          focusBox.style.display = "block";
+          document.addEventListener("mousemove", onMouseMove);
+          focusBtn.textContent = "✖ Скрыть фокус";
+        } else {
+          focusBox.style.display = "none";
+          document.removeEventListener("mousemove", onMouseMove);
+          focusBtn.textContent = "🔍 Фокус";
+        }
+      });
+
+      // ---------- ЗАГРУЗКА СОСТОЯНИЯ ----------
+      window.addEventListener("load", () => {
+        const saved = localStorage.getItem("tableState");
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved);
+            const restored = parsed.map((r) => ({ type: "item", ...r }));
+            renderTable(restored);
+          } catch (e) {
+            // ignore and show nothing
+          }
+        }
+      });
+
+      // ---------- ОБРАБОТКА КНОПКИ «Сопоставить» ----------
+      document.getElementById("processBtn").addEventListener("click", () => {
+        const names1 = document
+          .getElementById("namesList")
+          .value.split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const sums1 = document
+          .getElementById("sumsList")
+          .value.split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const names2 = document
+          .getElementById("names2List")
+          .value.split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const sums2 = document
+          .getElementById("sums2List")
+          .value.split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+
+        if (names1.length !== sums1.length || names2.length !== sums2.length) {
+          alert("Количество строк в каждом списке должно совпадать.");
+          return;
+        }
+
+        const list1 = names1.map((n, i) => ({
+          name: n,
+          sum: parseSum(sums1[i]),
+        }));
+        const list2 = names2.map((n, i) => ({
+          name: n,
+          sum: parseSum(sums2[i]),
+        }));
+
+        // сопоставление
+        const pairs = [];
+        list1.forEach((a, i) =>
+          list2.forEach((b, j) => {
+            const sumDiff = Math.abs(a.sum - b.sum);
+            const nameDist = levenshtein(
+              a.name.toLowerCase(),
+              b.name.toLowerCase()
+            );
+            const nameThreshold = Math.max(
+              1,
+              Math.round(Math.min(a.name.length, b.name.length) * 0.18)
+            );
+            const sumThreshold = Math.max(
+              0.01,
+              Math.min(Math.abs(a.sum), Math.abs(b.sum)) * 0.01
+            );
+            pairs.push({
+              i,
+              j,
+              sumDiff,
+              nameDist,
+              nameThreshold,
+              sumThreshold,
+            });
+          })
+        );
+
+        const usedI = new Set();
+        const usedJ = new Set();
+        const groups = {
+          both_close: [],
+          name_close_sum_diff: [],
+          sum_close_name_diff: [],
+          both_diff: [],
+          left_only: [],
+          right_only: [],
+        };
+
+        pairs.sort((a, b) => a.nameDist - b.nameDist || a.sumDiff - b.sumDiff);
+
+        function isNameClose(p) {
+          return p.nameDist <= p.nameThreshold;
+        }
+        function isSumClose(p) {
+          return p.sumDiff <= p.sumThreshold;
+        }
+
+        // 1) похожие наименования и близкие суммы
+        for (const p of pairs) {
+          if (usedI.has(p.i) || usedJ.has(p.j)) continue;
+          if (isNameClose(p) && isSumClose(p)) {
+            groups.both_close.push(p);
+            usedI.add(p.i);
+            usedJ.add(p.j);
+          }
+        }
+        // 2) похожие наименования, но разные суммы
+        for (const p of pairs) {
+          if (usedI.has(p.i) || usedJ.has(p.j)) continue;
+          if (isNameClose(p) && !isSumClose(p)) {
+            groups.name_close_sum_diff.push(p);
+            usedI.add(p.i);
+            usedJ.add(p.j);
+          }
+        }
+        // 3) разные наименования, но близкие суммы
+        for (const p of pairs) {
+          if (usedI.has(p.i) || usedJ.has(p.j)) continue;
+          if (!isNameClose(p) && isSumClose(p)) {
+            groups.sum_close_name_diff.push(p);
+            usedI.add(p.i);
+            usedJ.add(p.j);
+          }
+        }
+        // 4) оставшиеся пары — разные и суммы не близки
+        for (const p of pairs) {
+          if (usedI.has(p.i) || usedJ.has(p.j)) continue;
+          groups.both_diff.push(p);
+          usedI.add(p.i);
+          usedJ.add(p.j);
+        }
+        // 5) left-only
+        list1.forEach((a, i) => {
+          if (!usedI.has(i)) groups.left_only.push({ i });
+        });
+        // 6) right-only
+        list2.forEach((b, j) => {
+          if (!usedJ.has(j)) groups.right_only.push({ j });
+        });
+
+        // build groupedResult
+        const groupedResult = [];
+        function pushHeader(title) {
+          groupedResult.push({ type: "header", title });
+        }
+        function pairToItem(p, cls) {
+          const a = list1[p.i];
+          const b = list2[p.j];
+          const pct = nameSimilarityPct(a.name, b.name, p.nameDist);
+          const sumMismatch = Math.abs((a.sum || 0) - (b.sum || 0)) > 0.009;
+          return {
+            type: "item",
+            name1: a.name,
+            sum1: a.sum,
+            name2: b.name,
+            sum2: b.sum,
+            rowClass: cls,
+            hidden: false,
+            similarity: pct,
+            nameDist: p.nameDist,
+            sumMismatch,
+          };
+        }
+
+        if (groups.both_close.length) {
+          pushHeader("похожие наименования и близкие суммы");
+          groups.both_close.forEach((p) =>
+            groupedResult.push(pairToItem(p, "grp-both-close"))
+          );
+        }
+        if (groups.name_close_sum_diff.length) {
+          pushHeader("похожие наименования, но разные суммы");
+          groups.name_close_sum_diff.forEach((p) =>
+            groupedResult.push(pairToItem(p, "grp-name-close"))
+          );
+        }
+        if (groups.sum_close_name_diff.length) {
+          pushHeader("разные наименования, но близкие суммы");
+          groups.sum_close_name_diff.forEach((p) =>
+            groupedResult.push(pairToItem(p, "grp-sum-close"))
+          );
+        }
+        if (groups.both_diff.length) {
+          pushHeader("записи, где и имя, и сумма не сходятся");
+          groups.both_diff.forEach((p) =>
+            groupedResult.push(pairToItem(p, "grp-both-diff"))
+          );
+        }
+
+        if (groups.left_only.length) {
+          pushHeader("строки, где нет второго наименования (левая только)");
+          // сначала те, у кого есть сумма (!== 0), затем те, у кого суммы нет или она равна 0
+          const leftWithSum = groups.left_only.filter(
+            (it) => Math.abs(list1[it.i].sum || 0) > 0.009
+          );
+          const leftWithoutSum = groups.left_only.filter(
+            (it) => Math.abs(list1[it.i].sum || 0) <= 0.009
+          );
+          leftWithSum.forEach((it) => {
+            const a = list1[it.i];
+            groupedResult.push({
+              type: "item",
+              name1: a.name,
+              sum1: a.sum,
+              name2: "-",
+              sum2: 0,
+              rowClass: "grp-left-only",
+              hidden: false,
+            });
+          });
+          leftWithoutSum.forEach((it) => {
+            const a = list1[it.i];
+            groupedResult.push({
+              type: "item",
+              name1: a.name,
+              sum1: a.sum,
+              name2: "-",
+              sum2: 0,
+              rowClass: "grp-left-only",
+              hidden: false,
+            });
+          });
+        }
+        if (groups.right_only.length) {
+          pushHeader("строки, где нет первого наименования (правая только)");
+          // сначала те, у кого есть сумма (!== 0), затем те, у кого суммы нет или она равна 0
+          const rightWithSum = groups.right_only.filter(
+            (it) => Math.abs(list2[it.j].sum || 0) > 0.009
+          );
+          const rightWithoutSum = groups.right_only.filter(
+            (it) => Math.abs(list2[it.j].sum || 0) <= 0.009
+          );
+          rightWithSum.forEach((it) => {
+            const b = list2[it.j];
+            groupedResult.push({
+              type: "item",
+              name1: "-",
+              sum1: 0,
+              name2: b.name,
+              sum2: b.sum,
+              rowClass: "grp-right-only",
+              hidden: false,
+            });
+          });
+          rightWithoutSum.forEach((it) => {
+            const b = list2[it.j];
+            groupedResult.push({
+              type: "item",
+              name1: "-",
+              sum1: 0,
+              name2: b.name,
+              sum2: b.sum,
+              rowClass: "grp-right-only",
+              hidden: false,
+            });
+          });
+        }
+
+        if (groupedResult.length === 0)
+          groupedResult.push({ type: "header", title: "прочие" });
+
+        renderTable(groupedResult);
+        saveState();
+      });
+
+      // ---------- INLINE РЕДАКТИРОВАНИЕ СУММ ----------
+      function attachInlineEdit() {
+        const editable = document.querySelectorAll(".edit-sum");
+        editable.forEach((el) => {
+          el.addEventListener("blur", () => {
+            const val = el.textContent.trim();
+            const parsed = parseSum(val);
+            el.textContent = formatSum(parsed);
+
+            // после редактирования суммы — пересчитываем mismatch для строки
+            const row = el.closest("tr");
+            if (row) {
+              const sum1 = parseSum(row.children[3].textContent);
+              const sum2 = parseSum(row.children[5].textContent);
+              const sumMismatch = Math.abs(sum1 - sum2) > 0.009;
+              if (sumMismatch) row.classList.add("sum-mismatch");
+              else row.classList.remove("sum-mismatch");
+            }
+
+            saveState();
+          });
+
+          // чтобы при Enter — завершить редактирование и убрать перенос
+          el.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              el.blur();
+            }
+          });
+        });
+      }
+    </script>
+  </body>
+</html>
